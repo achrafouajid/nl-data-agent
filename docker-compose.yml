@@ -1,0 +1,63 @@
+
+
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: nl_data_agent_db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_master_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-portfolio}
+    # Loopback only; not the same host port as crm-postgres (5433) or the
+    # other two ported apps on this VPS (5434, 5435).
+    ports:
+      - "127.0.0.1:5436:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-portfolio}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - default
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nl_data_agent_app
+    restart: unless-stopped
+    environment:
+      - DB_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres_master_pass}@db:5432/${POSTGRES_DB:-portfolio}
+      - DB_READONLY_URL=postgresql://${DB_READONLY_USER:-app_readonly}:${DB_READONLY_PASSWORD:-readonly_secure_pass}@db:5432/${POSTGRES_DB:-portfolio}
+      - LLM_PROVIDER=${LLM_PROVIDER:-mock}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - EMBEDDING_PROVIDER=local
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - default
+      - proxy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.nl-data-agent.rule=Host(`nl-data-agent.bento212.com`)"
+      - "traefik.http.routers.nl-data-agent.entrypoints=websecure"
+      - "traefik.http.routers.nl-data-agent.tls=true"
+      - "traefik.http.routers.nl-data-agent.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.nl-data-agent.middlewares=nl-data-agent-auth"
+      - "traefik.http.middlewares.nl-data-agent-auth.basicauth.users=bento:$$2y$$05$$VBYqc5zW8hxTKU6DHIfIjeFTYUSb6fBB8F7wDvSZsuMsJvDc5kjzi"
+      - "traefik.http.services.nl-data-agent.loadbalancer.server.port=8000"
+
+volumes:
+  pgdata:
+
+networks:
+  proxy:
+    external: true
